@@ -16,14 +16,14 @@
 // limitations under the License.
 //
 
-module github.com/apache/yunikorn-k8shim
+module github.com/criteo-forks/yunikorn-k8shim
 
 go 1.23.0
 
 toolchain go1.23.7
 
 require (
-	github.com/apache/yunikorn-core v1.7.0-2
+	github.com/criteo-forks/yunikorn-core v1.7.0-2
 	github.com/apache/yunikorn-scheduler-interface v1.7.0-0
 	github.com/google/go-cmp v0.7.0
 	github.com/google/uuid v1.6.0
