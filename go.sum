@@ -6,8 +6,6 @@ github.com/NYTimes/gziphandler v1.1.1 h1:ZUDjpQae29j0ryrS0u/B8HZfJBtBQHjqw2rQ2cq
 github.com/NYTimes/gziphandler v1.1.1/go.mod h1:n/CVRwUEOgIxrgPvAQhUUr9oeUtvrhMomdKFjzJNB0c=
 github.com/antlr4-go/antlr/v4 v4.13.0 h1:lxCg3LAv+EUK6t1i0y1V6/SLeUi0eKEKdhQAlS8TVTI=
 github.com/antlr4-go/antlr/v4 v4.13.0/go.mod h1:pfChB/xh/Unjila75QW7+VU4TSnWnnk9UTnmpPaOR2g=
-github.com/apache/yunikorn-core v1.7.0-2 h1:87sJvA8mimfSFWVsACaLs/uaxLgTC+9j6zxQbYORODY=
-github.com/apache/yunikorn-core v1.7.0-2/go.mod h1:kHi0NxYpOZf7OuW5D+xsi4Hz+EzdYt0GHVS/EW7AP5w=
 github.com/apache/yunikorn-scheduler-interface v1.7.0-0 h1:+IUvqn+dfwuQotSkzO+/Tr2rAmTmMVoB1XpfAlRtrC4=
 github.com/apache/yunikorn-scheduler-interface v1.7.0-0/go.mod h1:udBVRAW3pcKRneNL8xTC9t40I5zwLjBldT+bpzw9He4=
 github.com/armon/go-socks5 v0.0.0-20160902184237-e75332964ef5 h1:0CwZNZbxp69SHPdPJAN/hZIm0C4OItdklCFmMRWYpio=
@@ -30,6 +28,10 @@ github.com/cpuguy83/go-md2man/v2 v2.0.4/go.mod h1:tgQtvFlXSQOSOSIRvRPT7W67SCa46t
 github.com/creack/pty v1.1.9/go.mod h1:oKZEueFk5CKHvIhNR5MUki03XCEU+Q6VDXinZuGJ33E=
 github.com/creack/pty v1.1.18 h1:n56/Zwd5o6whRC5PMGretI4IdRLlmBXYNjScPaBgsbY=
 github.com/creack/pty v1.1.18/go.mod h1:MOBLtS5ELjhRRrroQr9kyvTxUAFNvYEK993ew/Vr4O4=
+github.com/criteo-forks/yunikorn-core v1.7.0-2 h1:jnQybVzUcTmNMKW/F37N8eC35K4Xn3KCjax/giFRjQY=
+github.com/criteo-forks/yunikorn-core v1.7.0-2/go.mod h1:kHi0NxYpOZf7OuW5D+xsi4Hz+EzdYt0GHVS/EW7AP5w=
+github.com/criteo-forks/yunikorn-core v1.7.0-2-criteo h1:NH9wntEKulLwb69PhN6+h2nOgZG9bKuKgyqP2SbWAQM=
+github.com/criteo-forks/yunikorn-core v1.7.0-2-criteo/go.mod h1:2TRy7Rh2fY0xJC961Zmcln0Zoyquy5ULzabJ2X8N2Dc=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc h1:U9qPSI2PIWSS1VwoXQT9A3Wy9MM3WgvqSxFWenqJduM=

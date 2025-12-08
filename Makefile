@@ -59,9 +59,9 @@ ADMISSION_CONTROLLER_BINARY=yunikorn-admission-controller
 TEST_SERVER_BINARY=web-test-server
 
 TOOLS_DIR=tools
-REPO=github.com/apache/yunikorn-k8shim/pkg
+REPO=github.com/criteo-forks/yunikorn-k8shim/pkg
 
-IMAGE_SOURCE?=https://github.com/apache/yunikorn-k8shim
+IMAGE_SOURCE?=https://github.com/criteo-forks/yunikorn-k8shim
 IMAGE_URL?=https://hub.docker.com/r/apache/yunikorn
 LICENSE=Apache-2.0
 DOCS_URL=https://yunikorn.apache.org
@@ -209,10 +209,10 @@ GINKGO_PATH=$(TOOLS_DIR)/ginkgo-$(GINKGO_VERSION)
 GINKGO_BIN=$(GINKGO_PATH)/ginkgo
 export PATH := $(BASE_DIR)/$(GINKGO_PATH):$(PATH)
 
-FLAG_PREFIX=github.com/apache/yunikorn-k8shim/pkg/conf
+FLAG_PREFIX=github.com/criteo-forks/yunikorn-k8shim/pkg/conf
 
 # Image hashes
-CORE_SHA=$(shell "$(GO)" list -f '{{.Version}}' -m "github.com/apache/yunikorn-core" | cut -d "-" -f3)
+CORE_SHA=$(shell "$(GO)" list -f '{{.Version}}' -m "github.com/criteo-forks/yunikorn-core" | cut -d "-" -f3)
 SI_SHA=$(shell "$(GO)" list -f '{{.Version}}' -m "github.com/apache/yunikorn-scheduler-interface" | cut -d "-" -f3)
 SHIM_SHA=$(shell git rev-parse --short=12 HEAD)
 
@@ -369,8 +369,8 @@ $(OUTPUT)/third-party-licenses.md: $(GO_LICENSES_BIN) go.mod go.sum
 	@"$(GO_LICENSES_BIN)" \
 		report ./pkg/... \
 		--template=./scripts/third-party-licences.md.tpl \
-		--ignore github.com/apache/yunikorn-k8shim \
-		--ignore github.com/apache/yunikorn-core \
+		--ignore github.com/criteo-forks/yunikorn-k8shim \
+		--ignore github.com/criteo-forks/yunikorn-core \
 		--ignore github.com/apache/yunikorn-scheduler-interface \
 		> "$(OUTPUT)/third-party-licenses.md.tmp"
 	@mv "$(OUTPUT)/third-party-licenses.md.tmp" "$(OUTPUT)/third-party-licenses.md"
