@@ -23,7 +23,8 @@ go 1.23.0
 toolchain go1.23.7
 
 require (
-	github.com/criteo-forks/yunikorn-core v1.7.0-2-criteo
+	github.com/apache/yunikorn-core v1.7.0-2
+	github.com/apache/yunikorn-k8shim v1.7.0
 	github.com/apache/yunikorn-scheduler-interface v1.7.0-0
 	github.com/google/go-cmp v0.7.0
 	github.com/google/uuid v1.6.0
@@ -159,6 +160,8 @@ require (
 )
 
 replace (
+	github.com/apache/yunikorn-core => github.com/criteo-forks/yunikorn-core v1.7.0-2-criteo
+	github.com/apache/yunikorn-k8shim => github.com/criteo-forks/yunikorn-k8shim v1.7.0-criteo
 	golang.org/x/crypto => golang.org/x/crypto v0.35.0
 	golang.org/x/lint => golang.org/x/lint v0.0.0-20210508222113-6edffad5e616
 	golang.org/x/net => golang.org/x/net v0.36.0

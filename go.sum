@@ -28,10 +28,10 @@ github.com/cpuguy83/go-md2man/v2 v2.0.4/go.mod h1:tgQtvFlXSQOSOSIRvRPT7W67SCa46t
 github.com/creack/pty v1.1.9/go.mod h1:oKZEueFk5CKHvIhNR5MUki03XCEU+Q6VDXinZuGJ33E=
 github.com/creack/pty v1.1.18 h1:n56/Zwd5o6whRC5PMGretI4IdRLlmBXYNjScPaBgsbY=
 github.com/creack/pty v1.1.18/go.mod h1:MOBLtS5ELjhRRrroQr9kyvTxUAFNvYEK993ew/Vr4O4=
-github.com/criteo-forks/yunikorn-core v1.7.0-2 h1:jnQybVzUcTmNMKW/F37N8eC35K4Xn3KCjax/giFRjQY=
-github.com/criteo-forks/yunikorn-core v1.7.0-2/go.mod h1:kHi0NxYpOZf7OuW5D+xsi4Hz+EzdYt0GHVS/EW7AP5w=
 github.com/criteo-forks/yunikorn-core v1.7.0-2-criteo h1:NH9wntEKulLwb69PhN6+h2nOgZG9bKuKgyqP2SbWAQM=
 github.com/criteo-forks/yunikorn-core v1.7.0-2-criteo/go.mod h1:2TRy7Rh2fY0xJC961Zmcln0Zoyquy5ULzabJ2X8N2Dc=
+github.com/criteo-forks/yunikorn-k8shim v1.7.0-criteo h1:xHt7aFoim3o3wYG3R2MO09nvxeTZQXGO0CkTgSULxm4=
+github.com/criteo-forks/yunikorn-k8shim v1.7.0-criteo/go.mod h1:6mC3diTWoTO3kdq0ds457lny/TfW/cdyN231bmx/vnQ=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc h1:U9qPSI2PIWSS1VwoXQT9A3Wy9MM3WgvqSxFWenqJduM=
