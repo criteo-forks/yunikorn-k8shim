@@ -1,0 +1,72 @@
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaimTemplate
+metadata:
+  name: nvidia-gpu
+  namespace: default
+spec:
+  spec:
+    devices:
+      requests:
+        - name: gpu
+          exactly:
+            deviceClassName: gpu.nvidia.com
+            allocationMode: ExactCount
+            count: 1
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: dra-gpu-sleep
+  namespace: default
+  labels:
+    applicationId: dra-gpu-sleep
+    queue: root.gpu
+spec:
+  schedulerName: yunikorn
+  restartPolicy: Never
+  resourceClaims:
+    - name: gpu
+      resourceClaimTemplateName: nvidia-gpu
+  containers:
+    - name: sleep
+      image: ubuntu:22.04
+      command: ["bash", "-lc", "sleep 3600"]
+      resources:
+        claims:
+          - name: gpu
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaim
+metadata:
+  name: direct-nvidia-gpu
+  namespace: default
+spec:
+  devices:
+    requests:
+      - name: gpu
+        exactly:
+          deviceClassName: gpu.nvidia.com
+          allocationMode: ExactCount
+          count: 1
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: dra-direct-gpu-sleep
+  namespace: default
+  labels:
+    applicationId: dra-direct-gpu-sleep
+    queue: root.gpu
+spec:
+  schedulerName: yunikorn
+  restartPolicy: Never
+  resourceClaims:
+    - name: gpu
+      resourceClaimName: direct-nvidia-gpu
+  containers:
+    - name: sleep
+      image: ubuntu:22.04
+      command: ["bash", "-lc", "sleep 3600"]
+      resources:
+        claims:
+          - name: gpu

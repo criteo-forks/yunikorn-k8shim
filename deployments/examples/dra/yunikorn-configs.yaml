@@ -1,0 +1,32 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: yunikorn-configs
+  namespace: yunikorn
+data:
+  dra.yaml: |
+    enabled: true
+    deviceClassMappings:
+      - deviceClassName: gpu.nvidia.com
+        resourceName: dra.yunikorn.apache.org/gpu.nvidia.com
+      - deviceClassName: a100.gpu.nvidia.com
+        resourceName: dra.yunikorn.apache.org/a100.gpu.nvidia.com
+      - deviceClassName: h100.gpu.nvidia.com
+        resourceName: dra.yunikorn.apache.org/h100.gpu.nvidia.com
+  queues.yaml: |
+    partitions:
+      - name: default
+        queues:
+          - name: root
+            submitacl: '*'
+            queues:
+              - name: gpu
+                submitacl: '*'
+                resources:
+                  max:
+                    memory: 500Gi
+                    vcore: 500
+                    nvidia.com/gpu: 8
+                    dra.yunikorn.apache.org/gpu.nvidia.com: 8
+                    dra.yunikorn.apache.org/a100.gpu.nvidia.com: 4
+                    dra.yunikorn.apache.org/h100.gpu.nvidia.com: 4
