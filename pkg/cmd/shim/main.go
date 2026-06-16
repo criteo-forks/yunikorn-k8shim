@@ -49,6 +49,7 @@ func main() {
 	if err != nil {
 		log.Log(log.Shim).Fatal("Unable to load initial configmaps", zap.Error(err))
 	}
+	predicates.ApplyDRAFeatureGates(conf.GetSchedulerConf().DRA)
 
 	log.Log(log.Shim).Info("Starting scheduler", zap.String("name", constants.SchedulerName))
 	serviceContext := entrypoint.StartAllServicesWithLogger(log.RootLogger(), log.GetZapConfigs())

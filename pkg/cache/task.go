@@ -64,18 +64,18 @@ type Task struct {
 }
 
 func NewTask(tid string, app *Application, ctx *Context, pod *v1.Pod) *Task {
-	taskResource := common.GetPodResource(pod)
+	taskResource := getPodResource(ctx, pod)
 	return createTaskInternal(tid, app, taskResource, pod, false, "", ctx, false)
 }
 
 func NewTaskPlaceholder(tid string, app *Application, ctx *Context, pod *v1.Pod) *Task {
-	taskResource := common.GetPodResource(pod)
+	taskResource := getPodResource(ctx, pod)
 	return createTaskInternal(tid, app, taskResource, pod, true, "", ctx, false)
 }
 
 func NewFromTaskMeta(tid string, app *Application, ctx *Context, metadata TaskMetadata, originator bool) *Task {
 	taskPod := metadata.Pod
-	taskResource := common.GetPodResource(taskPod)
+	taskResource := getPodResource(ctx, taskPod)
 	return createTaskInternal(
 		tid,
 		app,
@@ -85,6 +85,13 @@ func NewFromTaskMeta(tid string, app *Application, ctx *Context, metadata TaskMe
 		metadata.TaskGroupName,
 		ctx,
 		originator)
+}
+
+func getPodResource(ctx *Context, pod *v1.Pod) *si.Resource {
+	if ctx == nil {
+		return common.GetPodResource(pod)
+	}
+	return ctx.GetPodResource(pod)
 }
 
 func createTaskInternal(tid string, app *Application, resource *si.Resource,
@@ -370,13 +377,28 @@ func (task *Task) postTaskAllocated() {
 				nil, v1.EventTypeNormal, "Scheduled", "Scheduled",
 				"Successfully assigned %s to node %s", task.alias, task.nodeName)
 
+			if err := task.context.ReserveDRA(task.pod, task.nodeName); err != nil {
+				log.Log(log.ShimCacheTask).Error("reserve DRA resources failed", zap.String("taskID", task.taskID), zap.Error(err))
+				task.context.UnreserveDRA(task.pod, task.nodeName)
+				task.failWithEvent(fmt.Sprintf("reserve DRA resources failed, name: %s, %s", task.alias, err.Error()), "PodDRAReserveFailure")
+				return
+			}
+
 			// before binding pod to node, first bind volumes to pod
 			log.Log(log.ShimCacheTask).Debug("bind pod volumes",
 				zap.String("podName", task.pod.Name),
 				zap.String("podUID", string(task.pod.UID)))
 			if err := task.context.bindPodVolumes(task.pod); err != nil {
 				log.Log(log.ShimCacheTask).Error("bind volumes to pod failed", zap.String("taskID", task.taskID), zap.Error(err))
+				task.context.UnreserveDRA(task.pod, task.nodeName)
 				task.failWithEvent(fmt.Sprintf("bind volumes to pod failed, name: %s, %s", task.alias, err.Error()), "PodVolumesBindFailure")
+				return
+			}
+
+			if err := task.context.PreBindDRA(task.pod, task.nodeName); err != nil {
+				log.Log(log.ShimCacheTask).Error("prebind DRA resources failed", zap.String("taskID", task.taskID), zap.Error(err))
+				task.context.UnreserveDRA(task.pod, task.nodeName)
+				task.failWithEvent(fmt.Sprintf("prebind DRA resources failed, name: %s, %s", task.alias, err.Error()), "PodDRAPreBindFailure")
 				return
 			}
 
@@ -386,10 +408,12 @@ func (task *Task) postTaskAllocated() {
 
 			if err := task.context.apiProvider.GetAPIs().KubeClient.Bind(task.pod, task.nodeName); err != nil {
 				log.Log(log.ShimCacheTask).Error("bind pod to node failed", zap.String("taskID", task.taskID), zap.Error(err))
+				task.context.UnreserveDRA(task.pod, task.nodeName)
 				task.failWithEvent(fmt.Sprintf("bind pod to node failed, name: %s, %s", task.alias, err.Error()), "PodBindFailure")
 				return
 			}
 
+			task.context.ForgetDRAState(task.pod, task.nodeName)
 			log.Log(log.ShimCacheTask).Info("successfully bound pod", zap.String("podName", task.pod.Name))
 			dispatcher.Dispatch(NewBindTaskEvent(task.applicationID, task.taskID))
 			events.GetRecorder().Eventf(task.pod.DeepCopy(), nil,
@@ -636,7 +660,7 @@ func (task *Task) SetTaskPod(pod *v1.Pod) {
 
 	task.pod = pod
 	oldResource := task.resource
-	newResource := common.GetPodResource(pod)
+	newResource := getPodResource(task.context, pod)
 	if !common.Equals(oldResource, newResource) {
 		// pod resources have changed
 		task.resource = newResource

@@ -32,18 +32,21 @@ import (
 
 	"go.uber.org/zap"
 	v1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
 	schedulingv1 "k8s.io/api/scheduling/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
 	fwk "k8s.io/kube-scheduler/framework"
+	schedulerframework "k8s.io/kubernetes/pkg/scheduler/framework"
 	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/volumebinding"
 
 	schedulercache "github.com/apache/yunikorn-k8shim/pkg/cache/external"
 	"github.com/apache/yunikorn-k8shim/pkg/client"
 	"github.com/apache/yunikorn-k8shim/pkg/common"
 	"github.com/apache/yunikorn-k8shim/pkg/common/constants"
+	draresource "github.com/apache/yunikorn-k8shim/pkg/common/dra"
 	"github.com/apache/yunikorn-k8shim/pkg/common/events"
 	"github.com/apache/yunikorn-k8shim/pkg/common/utils"
 	schedulerconf "github.com/apache/yunikorn-k8shim/pkg/conf"
@@ -65,17 +68,19 @@ var (
 
 // context maintains scheduling state, like apps and apps' tasks.
 type Context struct {
-	applications   map[string]*Application        // apps
-	schedulerCache *schedulercache.SchedulerCache // external cache
-	apiProvider    client.APIProvider             // apis to interact with api-server, scheduler-core, etc
-	predManager    predicates.PredicateManager    // K8s predicates
-	pluginMode     bool                           // true if we are configured as a scheduler plugin
-	namespace      string                         // yunikorn namespace
-	configMaps     []*v1.ConfigMap                // cached yunikorn configmaps
-	lock           *locking.RWMutex               // lock - used not only for context data but also to ensure that multiple event types are not executed concurrently
-	txnID          atomic.Uint64                  // transaction ID counter
-	klogger        klog.Logger
-	podActivator   atomic.Value
+	applications     map[string]*Application                   // apps
+	schedulerCache   *schedulercache.SchedulerCache            // external cache
+	apiProvider      client.APIProvider                        // apis to interact with api-server, scheduler-core, etc
+	predManager      predicates.PredicateManager               // K8s predicates
+	pluginMode       bool                                      // true if we are configured as a scheduler plugin
+	namespace        string                                    // yunikorn namespace
+	configMaps       []*v1.ConfigMap                           // cached yunikorn configmaps
+	draNodeResources map[string]*si.Resource                   // last DRA-augmented node capacity sent to core
+	draCycleStates   map[string]*schedulerframework.CycleState // DRA predicate state by pod/node
+	lock             *locking.RWMutex                          // lock - used not only for context data but also to ensure that multiple event types are not executed concurrently
+	txnID            atomic.Uint64                             // transaction ID counter
+	klogger          klog.Logger
+	podActivator     atomic.Value
 }
 
 // NewContext create a new context for the scheduler using a default (empty) configuration
@@ -92,12 +97,14 @@ func NewContextWithBootstrapConfigMaps(apis client.APIProvider, bootstrapConfigM
 	// nodecontroller needs the cache
 	// predictor need the cache, volumebinder and informers
 	ctx := &Context{
-		applications: make(map[string]*Application),
-		apiProvider:  apis,
-		namespace:    schedulerconf.GetSchedulerConf().Namespace,
-		configMaps:   bootstrapConfigMaps,
-		lock:         &locking.RWMutex{},
-		klogger:      klog.NewKlogr(),
+		applications:     make(map[string]*Application),
+		apiProvider:      apis,
+		namespace:        schedulerconf.GetSchedulerConf().Namespace,
+		configMaps:       bootstrapConfigMaps,
+		draNodeResources: make(map[string]*si.Resource),
+		draCycleStates:   make(map[string]*schedulerframework.CycleState),
+		lock:             &locking.RWMutex{},
+		klogger:          klog.NewKlogr(),
 	}
 
 	// create the cache
@@ -167,6 +174,46 @@ func (ctx *Context) AddSchedulingEventHandlers() error {
 		return err
 	}
 
+	err = ctx.apiProvider.AddEventHandler(&client.ResourceEventHandlers{
+		Type:     client.DeviceClassInformerHandlers,
+		AddFn:    ctx.refreshDRANodeResourcesOnAdd,
+		UpdateFn: ctx.refreshDRANodeResources,
+		DeleteFn: ctx.refreshDRANodeResourcesOnDelete,
+	})
+	if err != nil {
+		return err
+	}
+
+	err = ctx.apiProvider.AddEventHandler(&client.ResourceEventHandlers{
+		Type:     client.ResourceSliceInformerHandlers,
+		AddFn:    ctx.refreshDRANodeResourcesOnAdd,
+		UpdateFn: ctx.refreshDRANodeResources,
+		DeleteFn: ctx.refreshDRANodeResourcesOnDelete,
+	})
+	if err != nil {
+		return err
+	}
+
+	err = ctx.apiProvider.AddEventHandler(&client.ResourceEventHandlers{
+		Type:     client.ResourceClaimTemplateInformerHandlers,
+		AddFn:    ctx.refreshDRAResourcesOnAdd,
+		UpdateFn: ctx.refreshDRAResources,
+		DeleteFn: ctx.refreshDRAResourcesOnDelete,
+	})
+	if err != nil {
+		return err
+	}
+
+	err = ctx.apiProvider.AddEventHandler(&client.ResourceEventHandlers{
+		Type:     client.ResourceClaimInformerHandlers,
+		AddFn:    ctx.refreshDRAResourcesOnAdd,
+		UpdateFn: ctx.refreshDRAResources,
+		DeleteFn: ctx.refreshDRAResourcesOnDelete,
+	})
+	if err != nil {
+		return err
+	}
+
 	return nil
 }
 
@@ -225,15 +272,15 @@ func (ctx *Context) updateNodeInternal(node *v1.Node, register bool) {
 		}
 	} else {
 		// existing node
-		prevCapacity := common.GetNodeResource(&prevNode.Status)
-		newCapacity := common.GetNodeResource(&node.Status)
+		prevCapacity := ctx.GetNodeResource(prevNode)
+		newCapacity := ctx.GetNodeResource(node)
 
 		if !common.Equals(prevCapacity, newCapacity) {
 			// update capacity
 			if err := ctx.updateNodeResources(node, newCapacity); err != nil {
 				log.Log(log.ShimContext).Warn("Failed to update node capacity", zap.Error(err))
 			} else {
-				log.Log(log.ShimContext).Warn("Failed to update cached node capacity", zap.String("nodeName", node.Name))
+				ctx.draNodeResources[node.Name] = cloneResource(newCapacity)
 			}
 		}
 	}
@@ -269,6 +316,8 @@ func (ctx *Context) addNodesWithoutRegistering(nodes []*v1.Node) {
 }
 
 func (ctx *Context) deleteNodeInternal(node *v1.Node) {
+	delete(ctx.draNodeResources, node.Name)
+
 	// remove node from scheduler cache
 	prevNode, orphanedPods := ctx.schedulerCache.RemoveNode(node)
 	if prevNode == nil {
@@ -407,7 +456,7 @@ func (ctx *Context) updateForeignPod(oldPod, pod *v1.Pod) {
 				zap.String("podName", pod.Name),
 				zap.String("podStatusBefore", podStatusBefore),
 				zap.String("podStatusCurrent", string(pod.Status.Phase)))
-			if oldPod == nil || !common.Equals(common.GetPodResource(oldPod), common.GetPodResource(pod)) {
+			if oldPod == nil || !common.Equals(ctx.GetPodResource(oldPod), ctx.GetPodResource(pod)) {
 				allocReq := common.CreateAllocationForForeignPod(pod)
 				if err := ctx.apiProvider.GetAPIs().SchedulerAPI.UpdateAllocation(allocReq); err != nil {
 					log.Log(log.ShimContext).Error("failed to add foreign allocation to the core",
@@ -481,6 +530,7 @@ func (ctx *Context) DeletePod(obj interface{}) {
 func (ctx *Context) deleteYuniKornPod(pod *v1.Pod) {
 	ctx.lock.Lock()
 	defer ctx.lock.Unlock()
+	ctx.forgetDRACycleStatesForPod(string(pod.UID))
 	if taskMeta, ok := getTaskMetadata(pod); ok {
 		ctx.notifyTaskComplete(ctx.getApplication(taskMeta.ApplicationID), taskMeta.TaskID)
 	}
@@ -492,6 +542,7 @@ func (ctx *Context) deleteYuniKornPod(pod *v1.Pod) {
 func (ctx *Context) deleteForeignPod(pod *v1.Pod) {
 	ctx.lock.Lock()
 	defer ctx.lock.Unlock()
+	ctx.forgetDRACycleStatesForPod(string(pod.UID))
 	releaseReq := common.CreateReleaseRequestForForeignPod(string(pod.UID), constants.DefaultPartition)
 	if err := ctx.apiProvider.GetAPIs().SchedulerAPI.UpdateAllocation(releaseReq); err != nil {
 		log.Log(log.ShimContext).Error("failed to remove foreign allocation from the core",
@@ -662,25 +713,290 @@ func (ctx *Context) EventsToRegister(queueingHintFn fwk.QueueingHintFn) []fwk.Cl
 	return ctx.predManager.EventsToRegister(queueingHintFn)
 }
 
+func (ctx *Context) GetPodResource(pod *v1.Pod) *si.Resource {
+	resource := common.GetPodResource(pod)
+	if ctx == nil || ctx.apiProvider == nil {
+		return resource
+	}
+	draConfig := schedulerconf.GetSchedulerConf().DRA
+	if !draConfig.Enabled {
+		return resource
+	}
+	apis := ctx.apiProvider.GetAPIs()
+	if apis == nil {
+		log.Log(log.ShimContext).Warn("API provider is unavailable, failing DRA accounting closed",
+			zap.String("pod", fmt.Sprintf("%s/%s", pod.Namespace, pod.Name)))
+		return draresource.MarkUnsupported(resource)
+	}
+	result, err := draresource.AddPodResourceClaims(pod, resource, draConfig, func(namespace, name string) (template *resourceapi.ResourceClaimTemplate, err error) {
+		if apis.ResourceClaimTemplateInformer == nil || apis.ResourceClaimTemplateInformer.Lister() == nil {
+			return nil, fmt.Errorf("ResourceClaimTemplate informer is unavailable")
+		}
+		return apis.ResourceClaimTemplateInformer.Lister().ResourceClaimTemplates(namespace).Get(name)
+	}, func(namespace, name string) (claim *resourceapi.ResourceClaim, err error) {
+		if apis.ResourceClaimInformer == nil || apis.ResourceClaimInformer.Lister() == nil {
+			return nil, fmt.Errorf("ResourceClaim informer is unavailable")
+		}
+		return apis.ResourceClaimInformer.Lister().ResourceClaims(namespace).Get(name)
+	})
+	if err != nil {
+		log.Log(log.ShimContext).Warn("Unsupported DRA resource claim, failing closed",
+			zap.String("pod", fmt.Sprintf("%s/%s", pod.Namespace, pod.Name)),
+			zap.Error(err))
+		return draresource.MarkUnsupported(resource)
+	}
+	return result
+}
+
+func (ctx *Context) GetNodeResource(node *v1.Node) *si.Resource {
+	resource := common.GetNodeResource(&node.Status)
+	if ctx == nil || ctx.apiProvider == nil {
+		return resource
+	}
+	draConfig := schedulerconf.GetSchedulerConf().DRA
+	if !draConfig.Enabled {
+		return resource
+	}
+	apis := ctx.apiProvider.GetAPIs()
+	if apis == nil || apis.DeviceClassInformer == nil || apis.ResourceSliceInformer == nil {
+		return resource
+	}
+	classLister := apis.DeviceClassInformer.Lister()
+	sliceLister := apis.ResourceSliceInformer.Lister()
+	if classLister == nil || sliceLister == nil {
+		return resource
+	}
+	deviceClasses, err := classLister.List(labels.Everything())
+	if err != nil {
+		log.Log(log.ShimContext).Warn("Failed to list DRA DeviceClasses for node capacity overlay",
+			zap.String("nodeName", node.Name),
+			zap.Error(err))
+		return resource
+	}
+	resourceSlices, err := sliceLister.List(labels.Everything())
+	if err != nil {
+		log.Log(log.ShimContext).Warn("Failed to list DRA ResourceSlices for node capacity overlay",
+			zap.String("nodeName", node.Name),
+			zap.Error(err))
+		return resource
+	}
+	result, err := draresource.AddNodeDeviceClassCapacity(node, resource, draConfig, deviceClasses, resourceSlices)
+	if err != nil {
+		log.Log(log.ShimContext).Warn("Failed to add DRA capacity overlay to node",
+			zap.String("nodeName", node.Name),
+			zap.Error(err))
+		return resource
+	}
+	return result
+}
+
+func (ctx *Context) refreshDRANodeResources(_, _ interface{}) {
+	ctx.lock.Lock()
+	defer ctx.lock.Unlock()
+	ctx.refreshDRANodeResourcesLocked()
+}
+
+func (ctx *Context) refreshDRANodeResourcesOnAdd(_ interface{}) {
+	ctx.lock.Lock()
+	defer ctx.lock.Unlock()
+	ctx.refreshDRANodeResourcesLocked()
+}
+
+func (ctx *Context) refreshDRANodeResourcesOnDelete(_ interface{}) {
+	ctx.lock.Lock()
+	defer ctx.lock.Unlock()
+	ctx.refreshDRANodeResourcesLocked()
+}
+
+func (ctx *Context) refreshDRAResources(_, _ interface{}) {
+	ctx.lock.Lock()
+	defer ctx.lock.Unlock()
+	ctx.refreshDRANodeResourcesLocked()
+	ctx.refreshDRAPodResourcesLocked()
+}
+
+func (ctx *Context) refreshDRAResourcesOnAdd(_ interface{}) {
+	ctx.lock.Lock()
+	defer ctx.lock.Unlock()
+	ctx.refreshDRANodeResourcesLocked()
+	ctx.refreshDRAPodResourcesLocked()
+}
+
+func (ctx *Context) refreshDRAResourcesOnDelete(_ interface{}) {
+	ctx.lock.Lock()
+	defer ctx.lock.Unlock()
+	ctx.refreshDRANodeResourcesLocked()
+	ctx.refreshDRAPodResourcesLocked()
+}
+
+func (ctx *Context) refreshDRANodeResourcesLocked() {
+	if !schedulerconf.GetSchedulerConf().DRA.Enabled {
+		return
+	}
+	apis := ctx.apiProvider.GetAPIs()
+	if apis == nil || apis.NodeInformer == nil {
+		return
+	}
+	nodeLister := apis.NodeInformer.Lister()
+	if nodeLister == nil {
+		return
+	}
+	nodes, err := nodeLister.List(labels.Everything())
+	if err != nil {
+		log.Log(log.ShimContext).Warn("Failed to list nodes for DRA capacity refresh", zap.Error(err))
+		return
+	}
+	for _, node := range nodes {
+		resource := ctx.GetNodeResource(node)
+		previous, ok := ctx.draNodeResources[node.Name]
+		if ok && common.Equals(previous, resource) {
+			continue
+		}
+		if !ok && common.Equals(common.GetNodeResource(&node.Status), resource) {
+			ctx.draNodeResources[node.Name] = cloneResource(resource)
+			continue
+		}
+		if err := ctx.updateNodeResources(node, resource); err != nil {
+			log.Log(log.ShimContext).Warn("Failed to refresh DRA node capacity",
+				zap.String("nodeName", node.Name),
+				zap.Error(err))
+			continue
+		}
+		ctx.draNodeResources[node.Name] = cloneResource(resource)
+	}
+}
+
+func (ctx *Context) refreshDRAPodResourcesLocked() {
+	if !schedulerconf.GetSchedulerConf().DRA.Enabled {
+		return
+	}
+	for _, app := range ctx.applications {
+		for _, task := range append(app.GetNewTasks(), app.GetPendingTasks()...) {
+			pod := task.GetTaskPod()
+			if pod == nil || len(pod.Spec.ResourceClaims) == 0 {
+				continue
+			}
+			task.SetTaskPod(pod)
+		}
+	}
+}
+
+func (ctx *Context) ReserveDRA(pod *v1.Pod, nodeName string) error {
+	state, err := ctx.ensureDRACycleState(pod, nodeName)
+	if err != nil || state == nil {
+		return err
+	}
+	return ctx.predManager.DRAReserve(context.Background(), state, pod, nodeName)
+}
+
+func (ctx *Context) PreBindDRA(pod *v1.Pod, nodeName string) error {
+	state, err := ctx.ensureDRACycleState(pod, nodeName)
+	if err != nil || state == nil {
+		return err
+	}
+	return ctx.predManager.DRAPreBind(context.Background(), state, pod, nodeName)
+}
+
+func (ctx *Context) UnreserveDRA(pod *v1.Pod, nodeName string) {
+	state := ctx.popDRACycleState(string(pod.UID), nodeName)
+	if state == nil {
+		return
+	}
+	ctx.predManager.DRAUnreserve(context.Background(), state, pod, nodeName)
+}
+
+func (ctx *Context) ForgetDRAState(pod *v1.Pod, nodeName string) {
+	ctx.popDRACycleState(string(pod.UID), nodeName)
+}
+
+func (ctx *Context) ensureDRACycleState(pod *v1.Pod, nodeName string) (*schedulerframework.CycleState, error) {
+	if !schedulerconf.GetSchedulerConf().DRA.Enabled || pod == nil || len(pod.Spec.ResourceClaims) == 0 {
+		return nil, nil
+	}
+	key := draCycleStateKey(string(pod.UID), nodeName)
+	ctx.lock.RLock()
+	state := ctx.draCycleStates[key]
+	ctx.lock.RUnlock()
+	if state != nil {
+		return state, nil
+	}
+
+	ctx.schedulerCache.LockForReads()
+	targetNode := ctx.schedulerCache.GetNode(nodeName)
+	if targetNode == nil {
+		ctx.schedulerCache.UnlockForReads()
+		return nil, ErrorNodeNotFound
+	}
+	plugin, err, state := ctx.predManager.PredicatesWithState(pod, targetNode, true)
+	ctx.schedulerCache.UnlockForReads()
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("failed plugin: '%s'", plugin), err)
+	}
+	ctx.lock.Lock()
+	defer ctx.lock.Unlock()
+	ctx.draCycleStates[key] = state
+	return state, nil
+}
+
+func (ctx *Context) popDRACycleState(podUID, nodeName string) *schedulerframework.CycleState {
+	key := draCycleStateKey(podUID, nodeName)
+	ctx.lock.Lock()
+	defer ctx.lock.Unlock()
+	state := ctx.draCycleStates[key]
+	delete(ctx.draCycleStates, key)
+	return state
+}
+
+func (ctx *Context) forgetDRACycleStatesForPod(podUID string) {
+	for key := range ctx.draCycleStates {
+		if strings.HasPrefix(key, podUID+"\x00") {
+			delete(ctx.draCycleStates, key)
+		}
+	}
+}
+
+func draCycleStateKey(podUID, nodeName string) string {
+	return podUID + "\x00" + nodeName
+}
+
+func cloneResource(resource *si.Resource) *si.Resource {
+	if resource == nil {
+		return nil
+	}
+	clone := &si.Resource{Resources: make(map[string]*si.Quantity, len(resource.Resources))}
+	for name, quantity := range resource.Resources {
+		if quantity != nil {
+			clone.Resources[name] = &si.Quantity{Value: quantity.Value}
+		}
+	}
+	return clone
+}
+
 // IsPodFitNode evaluates given predicates based on current context
 func (ctx *Context) IsPodFitNode(name, node string, allocate bool) error {
 	ctx.lock.RLock()
-	defer ctx.lock.RUnlock()
 	pod := ctx.schedulerCache.GetPod(name)
 	if pod == nil {
+		ctx.lock.RUnlock()
 		return ErrorPodNotFound
 	}
 	// if pod exists in cache, try to run predicates
 	targetNode := ctx.schedulerCache.GetNode(node)
 	if targetNode == nil {
+		ctx.lock.RUnlock()
 		return ErrorNodeNotFound
 	}
 	// need to lock cache here as predicates need a stable view into the cache
 	ctx.schedulerCache.LockForReads()
-	defer ctx.schedulerCache.UnlockForReads()
-	plugin, err := ctx.predManager.Predicates(pod, targetNode, allocate)
+	plugin, err, state := ctx.predManager.PredicatesWithState(pod, targetNode, allocate)
+	ctx.schedulerCache.UnlockForReads()
+	ctx.lock.RUnlock()
 	if err != nil {
 		err = errors.Join(fmt.Errorf("failed plugin: '%s'", plugin), err)
+	} else if allocate && schedulerconf.GetSchedulerConf().DRA.Enabled && len(pod.Spec.ResourceClaims) > 0 {
+		ctx.lock.Lock()
+		ctx.draCycleStates[draCycleStateKey(name, node)] = state
+		ctx.lock.Unlock()
 	}
 	return err
 }
@@ -859,6 +1175,7 @@ func (ctx *Context) AssumePod(name, node string) error {
 func (ctx *Context) ForgetPod(name string) {
 	ctx.lock.Lock()
 	defer ctx.lock.Unlock()
+	ctx.forgetDRACycleStatesForPod(name)
 	if pod := ctx.schedulerCache.GetPod(name); pod != nil {
 		log.Log(log.ShimContext).Debug("forget pod", zap.String("pod", pod.Name))
 		ctx.schedulerCache.ForgetPod(pod)
@@ -878,6 +1195,9 @@ func (ctx *Context) AddPendingPodAllocation(podKey string, nodeID string) {
 }
 
 func (ctx *Context) RemovePodAllocation(podKey string) {
+	ctx.lock.Lock()
+	defer ctx.lock.Unlock()
+	ctx.forgetDRACycleStatesForPod(podKey)
 	ctx.schedulerCache.RemovePodAllocation(podKey)
 }
 
@@ -1523,7 +1843,7 @@ func (ctx *Context) registerNodes(nodes []*v1.Node) ([]*v1.Node, error) {
 	// Generate a NodeInfo object for each node and add to the registration request
 	for _, node := range nodes {
 		log.Log(log.ShimContext).Info("Registering node", zap.String("name", node.Name))
-		nodeStatus := node.Status
+		nodeResource := ctx.GetNodeResource(node)
 		nodesToRegister = append(nodesToRegister, &si.NodeInfo{
 			NodeID: node.Name,
 			Action: si.NodeInfo_CREATE_DRAIN,
@@ -1531,8 +1851,9 @@ func (ctx *Context) registerNodes(nodes []*v1.Node) ([]*v1.Node, error) {
 				constants.DefaultNodeAttributeHostNameKey: node.Name,
 				constants.DefaultNodeAttributeRackNameKey: constants.DefaultRackName,
 			},
-			SchedulableResource: common.GetNodeResource(&nodeStatus),
+			SchedulableResource: nodeResource,
 		})
+		ctx.draNodeResources[node.Name] = cloneResource(nodeResource)
 		pendingNodes[node.Name] = node
 	}
 

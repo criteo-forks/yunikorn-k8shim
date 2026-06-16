@@ -19,6 +19,7 @@
 package cache
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"sync/atomic"
@@ -527,6 +528,21 @@ func (m *mockPredicateManager) EventsToRegister(_ fwk.QueueingHintFn) []fwk.Clus
 
 func (m *mockPredicateManager) Predicates(_ *v1.Pod, _ *framework.NodeInfo, _ bool) (plugin string, error error) {
 	return "", nil
+}
+
+func (m *mockPredicateManager) PredicatesWithState(_ *v1.Pod, _ *framework.NodeInfo, _ bool) (plugin string, error error, state *framework.CycleState) {
+	return "", nil, framework.NewCycleState()
+}
+
+func (m *mockPredicateManager) DRAReserve(_ context.Context, _ *framework.CycleState, _ *v1.Pod, _ string) error {
+	return nil
+}
+
+func (m *mockPredicateManager) DRAPreBind(_ context.Context, _ *framework.CycleState, _ *v1.Pod, _ string) error {
+	return nil
+}
+
+func (m *mockPredicateManager) DRAUnreserve(_ context.Context, _ *framework.CycleState, _ *v1.Pod, _ string) {
 }
 
 func (m *mockPredicateManager) PreemptionPredicates(_ *v1.Pod, _ *framework.NodeInfo, _ []*v1.Pod, _ int) (index int) {

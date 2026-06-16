@@ -41,12 +41,17 @@ import (
 	fwruntime "k8s.io/kubernetes/pkg/scheduler/framework/runtime"
 	"k8s.io/kubernetes/pkg/scheduler/metrics"
 
+	"github.com/apache/yunikorn-k8shim/pkg/conf"
 	"github.com/apache/yunikorn-k8shim/pkg/log"
 )
 
 type PredicateManager interface {
 	EventsToRegister(queueingHintFn fwk.QueueingHintFn) []fwk.ClusterEventWithHint
 	Predicates(pod *v1.Pod, node *framework.NodeInfo, allocate bool) (plugin string, error error)
+	PredicatesWithState(pod *v1.Pod, node *framework.NodeInfo, allocate bool) (plugin string, error error, state *framework.CycleState)
+	DRAReserve(ctx context.Context, state *framework.CycleState, pod *v1.Pod, nodeName string) error
+	DRAPreBind(ctx context.Context, state *framework.CycleState, pod *v1.Pod, nodeName string) error
+	DRAUnreserve(ctx context.Context, state *framework.CycleState, pod *v1.Pod, nodeName string)
 	PreemptionPredicates(pod *v1.Pod, node *framework.NodeInfo, victims []*v1.Pod, startIndex int) (index int)
 }
 
@@ -59,6 +64,8 @@ type predicateManagerImpl struct {
 	allocationPreFilters  *[]framework.PreFilterPlugin
 	reservationFilters    *[]framework.FilterPlugin
 	allocationFilters     *[]framework.FilterPlugin
+	draReservePlugins     *[]framework.ReservePlugin
+	draPreBindPlugins     *[]framework.PreBindPlugin
 	klogger               klog.Logger
 	sharedLister          framework.SharedLister
 }
@@ -128,6 +135,11 @@ func buildClusterEvents(actionMap map[fwk.EventResource]fwk.ActionType, queueing
 }
 
 func (p *predicateManagerImpl) Predicates(pod *v1.Pod, node *framework.NodeInfo, allocate bool) (plugin string, error error) {
+	plugin, err, _ := p.PredicatesWithState(pod, node, allocate)
+	return plugin, err
+}
+
+func (p *predicateManagerImpl) PredicatesWithState(pod *v1.Pod, node *framework.NodeInfo, allocate bool) (plugin string, error error, state *framework.CycleState) {
 	if allocate {
 		return p.predicatesAllocate(pod, node)
 	}
@@ -187,16 +199,61 @@ func (p *predicateManagerImpl) removePodFromNodeNoFail(node fwk.NodeInfo, pod *v
 	}
 }
 
-func (p *predicateManagerImpl) predicatesReserve(pod *v1.Pod, node *framework.NodeInfo) (string, error) {
+func (p *predicateManagerImpl) predicatesReserve(pod *v1.Pod, node *framework.NodeInfo) (string, error, *framework.CycleState) {
 	ctx := context.Background()
 	state := framework.NewCycleState()
-	return p.podFitsNode(ctx, state, *p.reservationPreFilters, *p.reservationFilters, pod, node)
+	plugin, err := p.podFitsNode(ctx, state, *p.reservationPreFilters, *p.reservationFilters, pod, node)
+	return plugin, err, state
 }
 
-func (p *predicateManagerImpl) predicatesAllocate(pod *v1.Pod, node *framework.NodeInfo) (string, error) {
+func (p *predicateManagerImpl) predicatesAllocate(pod *v1.Pod, node *framework.NodeInfo) (string, error, *framework.CycleState) {
 	ctx := context.Background()
 	state := framework.NewCycleState()
-	return p.podFitsNode(ctx, state, *p.allocationPreFilters, *p.allocationFilters, pod, node)
+	plugin, err := p.podFitsNode(ctx, state, *p.allocationPreFilters, *p.allocationFilters, pod, node)
+	return plugin, err, state
+}
+
+func (p *predicateManagerImpl) DRAReserve(ctx context.Context, state *framework.CycleState, pod *v1.Pod, nodeName string) error {
+	if p.draReservePlugins == nil || state == nil {
+		return nil
+	}
+	for _, pl := range *p.draReservePlugins {
+		status := pl.Reserve(ctx, state, pod, nodeName)
+		if !status.IsSuccess() {
+			p.DRAUnreserve(ctx, state, pod, nodeName)
+			return errors.New(status.Message())
+		}
+	}
+	return nil
+}
+
+func (p *predicateManagerImpl) DRAPreBind(ctx context.Context, state *framework.CycleState, pod *v1.Pod, nodeName string) error {
+	if p.draPreBindPlugins == nil || state == nil {
+		return nil
+	}
+	for _, pl := range *p.draPreBindPlugins {
+		status := pl.PreBindPreFlight(ctx, state, pod, nodeName)
+		if status.IsSkip() {
+			continue
+		}
+		if !status.IsSuccess() {
+			return errors.New(status.Message())
+		}
+		status = pl.PreBind(ctx, state, pod, nodeName)
+		if !status.IsSuccess() {
+			return errors.New(status.Message())
+		}
+	}
+	return nil
+}
+
+func (p *predicateManagerImpl) DRAUnreserve(ctx context.Context, state *framework.CycleState, pod *v1.Pod, nodeName string) {
+	if p.draReservePlugins == nil || state == nil {
+		return
+	}
+	for i := len(*p.draReservePlugins) - 1; i >= 0; i-- {
+		(*p.draReservePlugins)[i].Unreserve(ctx, state, pod, nodeName)
+	}
 }
 
 func (p *predicateManagerImpl) podFitsNode(ctx context.Context, state *framework.CycleState, preFilters []framework.PreFilterPlugin, filters []framework.FilterPlugin, pod *v1.Pod, node *framework.NodeInfo) (string, error) {
@@ -297,9 +354,20 @@ func EnableOptionalKubernetesFeatureGates() {
 	if err := feature.DefaultMutableFeatureGate.Set(fmt.Sprintf("%s=true", features.InPlacePodVerticalScaling)); err != nil {
 		log.Log(log.ShimPredicates).Fatal("Unable to set InPlacePodVerticalScaling feature gate", zap.Error(err))
 	}
-	if err := feature.DefaultMutableFeatureGate.Set(fmt.Sprintf("%s=false", features.DynamicResourceAllocation)); err != nil {
-		// disable explicitly
+}
+
+func ApplyDRAFeatureGates(draConfig conf.DRAConfig) {
+	value := "false"
+	if draConfig.Enabled {
+		value = "true"
+	}
+	if err := feature.DefaultMutableFeatureGate.Set(fmt.Sprintf("%s=%s", features.DynamicResourceAllocation, value)); err != nil {
 		log.Log(log.ShimPredicates).Fatal("Unable to set DynamicResourceAllocation feature gate", zap.Error(err))
+	}
+	for name, enabled := range draConfig.FeatureGates {
+		if err := feature.DefaultMutableFeatureGate.Set(fmt.Sprintf("%s=%t", name, enabled)); err != nil {
+			log.Log(log.ShimPredicates).Fatal("Unable to set DRA feature gate", zap.String("featureGate", name), zap.Error(err))
+		}
 	}
 }
 
@@ -333,6 +401,9 @@ func NewPredicateManager(handle framework.Handle) PredicateManager {
 	// run all PreFilter plugins during allocation phase
 	allocationPreFilters := map[string]bool{
 		"*": true,
+	}
+	if !conf.GetSchedulerConf().DRA.Enabled {
+		allocationPreFilters[names.DynamicResources] = false
 	}
 
 	/*
@@ -371,6 +442,9 @@ func NewPredicateManager(handle framework.Handle) PredicateManager {
 	allocationFilters := map[string]bool{
 		"*": true,
 	}
+	if !conf.GetSchedulerConf().DRA.Enabled {
+		allocationFilters[names.DynamicResources] = false
+	}
 
 	return newPredicateManagerInternal(handle, reservationPreFilters, allocationPreFilters, reservationFilters, allocationFilters)
 }
@@ -405,6 +479,7 @@ func newPredicateManagerInternal(
 	allocPre := make([]framework.Plugin, 0)
 	resFilt := make([]framework.Plugin, 0)
 	allocFilt := make([]framework.Plugin, 0)
+	draPlugins := map[string]bool{names.DynamicResources: true}
 
 	addPlugins("PreFilter", createdPlugins, &resPre, reservationPreFilters)
 	addPlugins("PreFilter", createdPlugins, &allocPre, allocationPreFilters)
@@ -416,6 +491,8 @@ func newPredicateManagerInternal(
 		allocationPreFilters:  preFilterPlugins(allocPre),
 		reservationFilters:    filterPlugins(resFilt),
 		allocationFilters:     filterPlugins(allocFilt),
+		draReservePlugins:     reservePlugins(createdPlugins, draPlugins),
+		draPreBindPlugins:     preBindPlugins(createdPlugins, draPlugins),
 		klogger:               klog.NewKlogr(),
 		sharedLister:          handle.SnapshotSharedLister(),
 	}
@@ -440,6 +517,34 @@ func filterPlugins(plugins []framework.Plugin) *[]framework.FilterPlugin {
 		filter, ok := plugin.(framework.FilterPlugin)
 		if ok {
 			result = append(result, filter)
+		}
+	}
+	return &result
+}
+
+func reservePlugins(plugins []framework.Plugin, enabled map[string]bool) *[]framework.ReservePlugin {
+	result := make([]framework.ReservePlugin, 0)
+	for _, plugin := range plugins {
+		if !enabled[plugin.Name()] {
+			continue
+		}
+		reserve, ok := plugin.(framework.ReservePlugin)
+		if ok {
+			result = append(result, reserve)
+		}
+	}
+	return &result
+}
+
+func preBindPlugins(plugins []framework.Plugin, enabled map[string]bool) *[]framework.PreBindPlugin {
+	result := make([]framework.PreBindPlugin, 0)
+	for _, plugin := range plugins {
+		if !enabled[plugin.Name()] {
+			continue
+		}
+		preBind, ok := plugin.(framework.PreBindPlugin)
+		if ok {
+			result = append(result, preBind)
 		}
 	}
 	return &result
