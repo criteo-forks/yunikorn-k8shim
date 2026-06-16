@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	noOfInformers = 16 // total number of active informers
+	noOfInformers = 20 // total number of active informers
 )
 
 func TestWaitForSync(t *testing.T) {
@@ -84,6 +84,10 @@ func getClients() *Clients {
 		PVCInformer:                   NewMockedPersistentVolumeClaimInformer(),
 		PVInformer:                    NewMockedPersistentVolumeInformer(),
 		ReplicaSetInformer:            NewMockedReplicaSetInformer(),
+		DeviceClassInformer:           NewMockedDeviceClassInformer(),
+		ResourceClaimInformer:         NewMockedResourceClaimInformer(),
+		ResourceClaimTemplateInformer: NewMockedResourceClaimTemplateInformer(),
+		ResourceSliceInformer:         NewMockedResourceSliceInformer(),
 		ReplicationControllerInformer: NewMockedReplicationControllerInformer(),
 		ServiceInformer:               NewMockedServiceInformer(),
 		StatefulSetInformer:           NewMockedStatefulSetInformer(),

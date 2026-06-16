@@ -37,7 +37,7 @@ import (
 
 type Type int
 
-var informerTypes = [...]string{"Pod", "Node", "ConfigMap", "PV", "PVC", "Storage", "CSINode", "CSIDriver", "CSIStorageCapacity", "Namespace", "PriorityClass", "Service", "ReplicationController", "ReplicaSet", "StatefulSet", "VolumeAttachment"}
+var informerTypes = [...]string{"Pod", "Node", "ConfigMap", "PV", "PVC", "Storage", "CSINode", "CSIDriver", "CSIStorageCapacity", "Namespace", "PriorityClass", "Service", "ReplicationController", "ReplicaSet", "StatefulSet", "VolumeAttachment", "DeviceClass", "ResourceClaim", "ResourceClaimTemplate", "ResourceSlice"}
 
 const (
 	PodInformerHandlers Type = iota
@@ -56,6 +56,10 @@ const (
 	ReplicaSetInformerHandlers
 	StatefulSetInformerHandlers
 	VolumeAttachmentInformerHandlers
+	DeviceClassInformerHandlers
+	ResourceClaimInformerHandlers
+	ResourceClaimTemplateInformerHandlers
+	ResourceSliceInformerHandlers
 )
 
 func (t Type) String() string {
@@ -111,6 +115,10 @@ func NewAPIFactory(scheduler api.SchedulerAPI, informerFactory informers.SharedI
 	replicaSetInformer := informerFactory.Apps().V1().ReplicaSets()
 	statefulSetInformer := informerFactory.Apps().V1().StatefulSets()
 	volumeAttachmentInformer := informerFactory.Storage().V1().VolumeAttachments()
+	deviceClassInformer := informerFactory.Resource().V1().DeviceClasses()
+	resourceClaimInformer := informerFactory.Resource().V1().ResourceClaims()
+	resourceClaimTemplateInformer := informerFactory.Resource().V1().ResourceClaimTemplates()
+	resourceSliceInformer := informerFactory.Resource().V1().ResourceSlices()
 
 	var capacityCheck = volumebinding.CapacityCheck{
 		CSIDriverInformer:          informerFactory.Storage().V1().CSIDrivers(),
@@ -152,6 +160,10 @@ func NewAPIFactory(scheduler api.SchedulerAPI, informerFactory informers.SharedI
 			ReplicaSetInformer:            replicaSetInformer,
 			StatefulSetInformer:           statefulSetInformer,
 			VolumeAttachmentInformer:      volumeAttachmentInformer,
+			DeviceClassInformer:           deviceClassInformer,
+			ResourceClaimInformer:         resourceClaimInformer,
+			ResourceClaimTemplateInformer: resourceClaimTemplateInformer,
+			ResourceSliceInformer:         resourceSliceInformer,
 			VolumeBinder:                  volumeBinder,
 		},
 		testMode: testMode,
@@ -221,6 +233,18 @@ func (s *APIFactory) addEventHandlers(
 			AddEventHandlerWithResyncPeriod(handler, resyncPeriod)
 	case PriorityClassInformerHandlers:
 		_, err = s.GetAPIs().PriorityClassInformer.Informer().
+			AddEventHandlerWithResyncPeriod(handler, resyncPeriod)
+	case DeviceClassInformerHandlers:
+		_, err = s.GetAPIs().DeviceClassInformer.Informer().
+			AddEventHandlerWithResyncPeriod(handler, resyncPeriod)
+	case ResourceClaimInformerHandlers:
+		_, err = s.GetAPIs().ResourceClaimInformer.Informer().
+			AddEventHandlerWithResyncPeriod(handler, resyncPeriod)
+	case ResourceClaimTemplateInformerHandlers:
+		_, err = s.GetAPIs().ResourceClaimTemplateInformer.Informer().
+			AddEventHandlerWithResyncPeriod(handler, resyncPeriod)
+	case ResourceSliceInformerHandlers:
+		_, err = s.GetAPIs().ResourceSliceInformer.Informer().
 			AddEventHandlerWithResyncPeriod(handler, resyncPeriod)
 	}
 

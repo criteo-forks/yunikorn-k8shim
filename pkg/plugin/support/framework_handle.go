@@ -21,18 +21,24 @@ package support
 import (
 	"context"
 
+	"go.uber.org/zap"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/events"
+	resourceslicetracker "k8s.io/dynamic-resource-allocation/resourceslice/tracker"
 	"k8s.io/klog/v2"
 	fwk "k8s.io/kube-scheduler/framework"
+	"k8s.io/kubernetes/pkg/features"
 	"k8s.io/kubernetes/pkg/scheduler/framework"
 	"k8s.io/kubernetes/pkg/scheduler/framework/parallelize"
+	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/dynamicresources"
 	"k8s.io/kubernetes/pkg/scheduler/util/assumecache"
 
+	"github.com/apache/yunikorn-k8shim/pkg/conf"
 	"github.com/apache/yunikorn-k8shim/pkg/log"
 )
 
@@ -41,6 +47,8 @@ type frameworkHandle struct {
 	sharedInformerFactory informers.SharedInformerFactory
 	clientSet             kubernetes.Interface
 	parallelizer          parallelize.Parallelizer
+	resourceClaimCache    *assumecache.AssumeCache
+	draManager            framework.SharedDRAManager
 }
 
 func (p frameworkHandle) SnapshotSharedLister() framework.SharedLister {
@@ -60,8 +68,7 @@ func (p frameworkHandle) Parallelizer() parallelize.Parallelizer {
 }
 
 func (p frameworkHandle) ResourceClaimCache() *assumecache.AssumeCache {
-	log.Log(log.ShimFramework).Fatal("BUG: Should not be used by plugins")
-	return nil
+	return p.resourceClaimCache
 }
 
 // PodNominator stubs
@@ -152,9 +159,7 @@ func (p frameworkHandle) Activate(_ klog.Logger, _ map[string]*v1.Pod) {
 }
 
 func (p frameworkHandle) SharedDRAManager() framework.SharedDRAManager {
-	// currently only used by DRA
-	log.Log(log.ShimFramework).Fatal("BUG: Should not be used by plugins")
-	return nil
+	return p.draManager
 }
 
 func (p frameworkHandle) APIDispatcher() fwk.APIDispatcher {
@@ -170,10 +175,34 @@ func (p frameworkHandle) APICacher() framework.APICacher {
 var _ framework.Handle = frameworkHandle{}
 
 func NewFrameworkHandle(sharedLister framework.SharedLister, informerFactory informers.SharedInformerFactory, clientSet kubernetes.Interface) framework.Handle {
+	var resourceClaimCache *assumecache.AssumeCache
+	var draManager framework.SharedDRAManager
+	if conf.GetSchedulerConf().DRA.Enabled {
+		ctx := context.Background()
+		logger := klog.FromContext(ctx)
+		resourceClaimCache = assumecache.NewAssumeCache(logger, informerFactory.Resource().V1().ResourceClaims().Informer(), "ResourceClaim", "", nil)
+		resourceSliceTrackerOpts := resourceslicetracker.Options{
+			EnableDeviceTaints:       utilfeature.DefaultFeatureGate.Enabled(features.DRADeviceTaints),
+			EnableConsumableCapacity: utilfeature.DefaultFeatureGate.Enabled(features.DRAConsumableCapacity),
+			SliceInformer:            informerFactory.Resource().V1().ResourceSlices(),
+			KubeClient:               clientSet,
+		}
+		if resourceSliceTrackerOpts.EnableDeviceTaints {
+			resourceSliceTrackerOpts.TaintInformer = informerFactory.Resource().V1alpha3().DeviceTaintRules()
+			resourceSliceTrackerOpts.ClassInformer = informerFactory.Resource().V1().DeviceClasses()
+		}
+		resourceSliceTracker, err := resourceslicetracker.StartTracker(ctx, resourceSliceTrackerOpts)
+		if err != nil {
+			log.Log(log.ShimFramework).Fatal("Unable to start DRA resource slice tracker", zap.Error(err))
+		}
+		draManager = dynamicresources.NewDRAManager(ctx, resourceClaimCache, resourceSliceTracker, informerFactory)
+	}
 	return &frameworkHandle{
 		sharedLister:          sharedLister,
 		sharedInformerFactory: informerFactory,
 		clientSet:             clientSet,
 		parallelizer:          parallelize.NewParallelizer(parallelize.DefaultParallelism),
+		resourceClaimCache:    resourceClaimCache,
+		draManager:            draManager,
 	}
 }

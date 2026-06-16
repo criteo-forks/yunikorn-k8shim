@@ -26,6 +26,7 @@ import (
 	"k8s.io/client-go/informers"
 	appsInformerV1 "k8s.io/client-go/informers/apps/v1"
 	coreInformerV1 "k8s.io/client-go/informers/core/v1"
+	resourceInformerV1 "k8s.io/client-go/informers/resource/v1"
 	schedulingInformerV1 "k8s.io/client-go/informers/scheduling/v1"
 	storageInformerV1 "k8s.io/client-go/informers/storage/v1"
 	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/volumebinding"
@@ -57,7 +58,11 @@ type Clients struct {
 	PVCInformer                   coreInformerV1.PersistentVolumeClaimInformer
 	PVInformer                    coreInformerV1.PersistentVolumeInformer
 	ReplicaSetInformer            appsInformerV1.ReplicaSetInformer
+	DeviceClassInformer           resourceInformerV1.DeviceClassInformer
 	PriorityClassInformer         schedulingInformerV1.PriorityClassInformer
+	ResourceClaimInformer         resourceInformerV1.ResourceClaimInformer
+	ResourceClaimTemplateInformer resourceInformerV1.ResourceClaimTemplateInformer
+	ResourceSliceInformer         resourceInformerV1.ResourceSliceInformer
 	ServiceInformer               coreInformerV1.ServiceInformer
 	StatefulSetInformer           appsInformerV1.StatefulSetInformer
 	ReplicationControllerInformer coreInformerV1.ReplicationControllerInformer
@@ -82,6 +87,10 @@ func (c *Clients) WaitForSync() {
 			c.PVCInformer.Informer().HasSynced() &&
 			c.PVInformer.Informer().HasSynced() &&
 			c.ReplicaSetInformer.Informer().HasSynced() &&
+			c.DeviceClassInformer.Informer().HasSynced() &&
+			c.ResourceClaimInformer.Informer().HasSynced() &&
+			c.ResourceClaimTemplateInformer.Informer().HasSynced() &&
+			c.ResourceSliceInformer.Informer().HasSynced() &&
 			c.ReplicationControllerInformer.Informer().HasSynced() &&
 			c.ServiceInformer.Informer().HasSynced() &&
 			c.StatefulSetInformer.Informer().HasSynced() &&
@@ -110,6 +119,10 @@ func (c *Clients) Run(stopCh <-chan struct{}) {
 	go c.PVCInformer.Informer().Run(stopCh)
 	go c.PVInformer.Informer().Run(stopCh)
 	go c.ReplicaSetInformer.Informer().Run(stopCh)
+	go c.DeviceClassInformer.Informer().Run(stopCh)
+	go c.ResourceClaimInformer.Informer().Run(stopCh)
+	go c.ResourceClaimTemplateInformer.Informer().Run(stopCh)
+	go c.ResourceSliceInformer.Informer().Run(stopCh)
 	go c.ReplicationControllerInformer.Informer().Run(stopCh)
 	go c.ServiceInformer.Informer().Run(stopCh)
 	go c.StatefulSetInformer.Informer().Run(stopCh)

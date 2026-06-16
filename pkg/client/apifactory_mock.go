@@ -29,6 +29,7 @@ import (
 	k8fake "k8s.io/client-go/kubernetes/fake"
 	appsv1 "k8s.io/client-go/listers/apps/v1"
 	corev1 "k8s.io/client-go/listers/core/v1"
+	resourcev1 "k8s.io/client-go/listers/resource/v1"
 	storagev1 "k8s.io/client-go/listers/storage/v1"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/volumebinding"
@@ -67,19 +68,23 @@ const (
 func NewMockedAPIProvider(showError bool) *MockedAPIProvider {
 	return &MockedAPIProvider{
 		clients: &Clients{
-			KubeClient:            NewKubeClientMock(showError),
-			SchedulerAPI:          test.NewSchedulerAPIMock(),
-			PodInformer:           test.NewMockedPodInformer(),
-			NodeInformer:          test.NewMockedNodeInformer(),
-			ConfigMapInformer:     test.NewMockedConfigMapInformer(),
-			PVInformer:            NewMockedPersistentVolumeInformer(),
-			PVCInformer:           NewMockedPersistentVolumeClaimInformer(),
-			StorageClassInformer:  NewMockedStorageClassInformer(),
-			VolumeBinder:          test.NewVolumeBinderMock(),
-			NamespaceInformer:     test.NewMockNamespaceInformer(false),
-			PriorityClassInformer: test.NewMockPriorityClassInformer(),
-			CSINodeInformer:       NewMockedCSINodeInformer(),
-			InformerFactory:       informers.NewSharedInformerFactory(k8fake.NewSimpleClientset(), time.Second*60),
+			KubeClient:                    NewKubeClientMock(showError),
+			SchedulerAPI:                  test.NewSchedulerAPIMock(),
+			PodInformer:                   test.NewMockedPodInformer(),
+			NodeInformer:                  test.NewMockedNodeInformer(),
+			ConfigMapInformer:             test.NewMockedConfigMapInformer(),
+			PVInformer:                    NewMockedPersistentVolumeInformer(),
+			PVCInformer:                   NewMockedPersistentVolumeClaimInformer(),
+			StorageClassInformer:          NewMockedStorageClassInformer(),
+			VolumeBinder:                  test.NewVolumeBinderMock(),
+			NamespaceInformer:             test.NewMockNamespaceInformer(false),
+			PriorityClassInformer:         test.NewMockPriorityClassInformer(),
+			CSINodeInformer:               NewMockedCSINodeInformer(),
+			DeviceClassInformer:           NewMockedDeviceClassInformer(),
+			ResourceClaimInformer:         NewMockedResourceClaimInformer(),
+			ResourceClaimTemplateInformer: NewMockedResourceClaimTemplateInformer(),
+			ResourceSliceInformer:         NewMockedResourceSliceInformer(),
+			InformerFactory:               informers.NewSharedInformerFactory(k8fake.NewSimpleClientset(), time.Second*60),
 		},
 		events:       make(chan informerEvent),
 		eventHandler: make(chan *ResourceEventHandlers),
@@ -518,6 +523,78 @@ func (m *MockedCSIStorageCapacityInformer) Lister() storagev1.CSIStorageCapacity
 
 func NewMockedCSIStorageCapacityInformer() *MockedCSIStorageCapacityInformer {
 	return &MockedCSIStorageCapacityInformer{
+		informer: &test.SharedInformerMock{},
+	}
+}
+
+type MockedDeviceClassInformer struct {
+	informer cache.SharedIndexInformer
+}
+
+func (m *MockedDeviceClassInformer) Informer() cache.SharedIndexInformer {
+	return m.informer
+}
+
+func (m *MockedDeviceClassInformer) Lister() resourcev1.DeviceClassLister {
+	return nil
+}
+
+func NewMockedDeviceClassInformer() *MockedDeviceClassInformer {
+	return &MockedDeviceClassInformer{
+		informer: &test.SharedInformerMock{},
+	}
+}
+
+type MockedResourceClaimInformer struct {
+	informer cache.SharedIndexInformer
+}
+
+func (m *MockedResourceClaimInformer) Informer() cache.SharedIndexInformer {
+	return m.informer
+}
+
+func (m *MockedResourceClaimInformer) Lister() resourcev1.ResourceClaimLister {
+	return nil
+}
+
+func NewMockedResourceClaimInformer() *MockedResourceClaimInformer {
+	return &MockedResourceClaimInformer{
+		informer: &test.SharedInformerMock{},
+	}
+}
+
+type MockedResourceClaimTemplateInformer struct {
+	informer cache.SharedIndexInformer
+}
+
+func (m *MockedResourceClaimTemplateInformer) Informer() cache.SharedIndexInformer {
+	return m.informer
+}
+
+func (m *MockedResourceClaimTemplateInformer) Lister() resourcev1.ResourceClaimTemplateLister {
+	return nil
+}
+
+func NewMockedResourceClaimTemplateInformer() *MockedResourceClaimTemplateInformer {
+	return &MockedResourceClaimTemplateInformer{
+		informer: &test.SharedInformerMock{},
+	}
+}
+
+type MockedResourceSliceInformer struct {
+	informer cache.SharedIndexInformer
+}
+
+func (m *MockedResourceSliceInformer) Informer() cache.SharedIndexInformer {
+	return m.informer
+}
+
+func (m *MockedResourceSliceInformer) Lister() resourcev1.ResourceSliceLister {
+	return nil
+}
+
+func NewMockedResourceSliceInformer() *MockedResourceSliceInformer {
+	return &MockedResourceSliceInformer{
 		informer: &test.SharedInformerMock{},
 	}
 }
