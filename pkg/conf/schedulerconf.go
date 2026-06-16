@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,6 +36,7 @@ import (
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+	"go.yaml.in/yaml/v3"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/klog/v2"
 
@@ -56,6 +58,9 @@ const (
 	PrefixLog                 = "log."
 	PrefixKubernetes          = "kubernetes."
 	PrefixAdmissionController = "admissionController."
+
+	// config map entries
+	DRAConfigMapKey = "dra.yaml"
 
 	// service
 	CMSvcClusterID                    = PrefixService + "clusterId"
@@ -131,8 +136,20 @@ type SchedulerConf struct {
 	InstanceTypeNodeLabelKey string             `json:"instanceTypeNodeLabelKey"`
 	Namespace                string             `json:"namespace"`
 	GenerateUniqueAppIds     bool               `json:"generateUniqueAppIds"`
+	DRA                      DRAConfig          `json:"dra"`
 
 	locking.RWMutex
+}
+
+type DRAConfig struct {
+	Enabled             bool                    `json:"enabled" yaml:"enabled"`
+	FeatureGates        map[string]bool         `json:"featureGates,omitempty" yaml:"featureGates,omitempty"`
+	DeviceClassMappings []DRADeviceClassMapping `json:"deviceClassMappings,omitempty" yaml:"deviceClassMappings,omitempty"`
+}
+
+type DRADeviceClassMapping struct {
+	DeviceClassName string `json:"deviceClassName" yaml:"deviceClassName"`
+	ResourceName    string `json:"resourceName" yaml:"resourceName"`
 }
 
 type PlaceHolderConfig struct {
@@ -165,7 +182,22 @@ func (conf *SchedulerConf) Clone() *SchedulerConf {
 		InstanceTypeNodeLabelKey: conf.InstanceTypeNodeLabelKey,
 		Namespace:                conf.Namespace,
 		GenerateUniqueAppIds:     conf.GenerateUniqueAppIds,
+		DRA:                      conf.DRA.Clone(),
 	}
+}
+
+func (conf DRAConfig) Clone() DRAConfig {
+	result := DRAConfig{
+		Enabled:             conf.Enabled,
+		DeviceClassMappings: append([]DRADeviceClassMapping(nil), conf.DeviceClassMappings...),
+	}
+	if conf.FeatureGates != nil {
+		result.FeatureGates = make(map[string]bool, len(conf.FeatureGates))
+		for key, value := range conf.FeatureGates {
+			result.FeatureGates[key] = value
+		}
+	}
+	return result
 }
 
 func UpdateConfigMaps(configMaps []*v1.ConfigMap, initial bool) error {
@@ -225,6 +257,7 @@ func handleNonReloadableConfig(old *SchedulerConf, new *SchedulerConf) {
 	checkNonReloadableInt64(CMSvcPlaceholderRunAsGroup, &old.PlaceHolderConfig.RunAsGroup, &new.PlaceHolderConfig.RunAsGroup)
 	checkNonReloadableInt64(CMSvcPlaceholderFSGroup, &old.PlaceHolderConfig.FSGroup, &new.PlaceHolderConfig.FSGroup)
 	checkNonReloadableString(CMSvcPlaceholderImage, &old.PlaceHolderConfig.Image, &new.PlaceHolderConfig.Image)
+	checkNonReloadableDRAConfig(&old.DRA, &new.DRA)
 }
 
 const warningNonReloadable = "ignoring non-reloadable configuration change (restart required to update)"
@@ -261,6 +294,13 @@ func checkNonReloadableBool(name string, old *bool, new *bool) {
 	if *old != *new {
 		log.Log(log.ShimConfig).Warn(warningNonReloadable, zap.String("config", name), zap.Bool("existing", *old), zap.Bool("new", *new))
 		*new = *old
+	}
+}
+
+func checkNonReloadableDRAConfig(old *DRAConfig, new *DRAConfig) {
+	if !reflect.DeepEqual(*old, *new) {
+		log.Log(log.ShimConfig).Warn(warningNonReloadable, zap.String("config", DRAConfigMapKey))
+		*new = old.Clone()
 	}
 }
 
@@ -374,6 +414,7 @@ func parseConfig(config map[string]string, prev *SchedulerConf) (*SchedulerConf,
 
 	// admission controller
 	parser.boolVar(&conf.GenerateUniqueAppIds, AMFilteringGenerateUniqueAppIds)
+	parser.draConfigVar(&conf.DRA, DRAConfigMapKey)
 
 	if len(parser.errors) > 0 {
 		return nil, parser.errors
@@ -422,6 +463,60 @@ func (cp *configParser) boolVar(p *bool, name string) {
 		}
 		*p = boolValue
 	}
+}
+
+func (cp *configParser) draConfigVar(p *DRAConfig, name string) {
+	newValue, ok := cp.config[name]
+	if !ok {
+		return
+	}
+	if strings.TrimSpace(newValue) == "" {
+		*p = DRAConfig{}
+		return
+	}
+	var parsed DRAConfig
+	if err := yaml.Unmarshal([]byte(newValue), &parsed); err != nil {
+		log.Log(log.ShimConfig).Error("Unable to parse configmap entry", zap.String("key", name), zap.Error(err))
+		cp.errors = append(cp.errors, err)
+		return
+	}
+	if err := parsed.Validate(); err != nil {
+		log.Log(log.ShimConfig).Error("Invalid DRA config", zap.String("key", name), zap.Error(err))
+		cp.errors = append(cp.errors, err)
+		return
+	}
+	*p = parsed
+}
+
+func (conf DRAConfig) Validate() error {
+	deviceClasses := make(map[string]struct{}, len(conf.DeviceClassMappings))
+	resources := make(map[string]struct{}, len(conf.DeviceClassMappings))
+	for _, mapping := range conf.DeviceClassMappings {
+		if mapping.DeviceClassName == "" {
+			return errors.New("deviceClassMappings.deviceClassName must not be empty")
+		}
+		if mapping.ResourceName == "" {
+			return errors.New("deviceClassMappings.resourceName must not be empty")
+		}
+		if _, ok := deviceClasses[mapping.DeviceClassName]; ok {
+			return fmt.Errorf("duplicate DRA deviceClassName mapping: %s", mapping.DeviceClassName)
+		}
+		if _, ok := resources[mapping.ResourceName]; ok {
+			return fmt.Errorf("duplicate DRA resourceName mapping: %s", mapping.ResourceName)
+		}
+		deviceClasses[mapping.DeviceClassName] = struct{}{}
+		resources[mapping.ResourceName] = struct{}{}
+	}
+	return nil
+}
+
+func (conf DRAConfig) ResourceNameForDeviceClass(deviceClassName string) (string, bool) {
+	for _, mapping := range conf.DeviceClassMappings {
+		if mapping.DeviceClassName == deviceClassName {
+			return mapping.ResourceName, true
+		}
+	}
+	return "", false
 }
 
 func (cp *configParser) durationVar(p *time.Duration, name string) {

@@ -75,6 +75,8 @@ func assertDefaults(t *testing.T, conf *SchedulerConf) {
 	assert.Equal(t, conf.KubeQPS, DefaultKubeQPS)
 	assert.Equal(t, conf.KubeBurst, DefaultKubeBurst)
 	assert.Equal(t, conf.UserLabelKey, constants.DefaultUserLabel)
+	assert.Equal(t, conf.DRA.Enabled, false)
+	assert.Equal(t, len(conf.DRA.DeviceClassMappings), 0)
 }
 
 func TestDecompress(t *testing.T) {
@@ -157,6 +159,69 @@ func TestParseConfigMap(t *testing.T) {
 			assert.Equal(t, tc.value, getConfValue(t, conf, tc.field))
 		})
 	}
+}
+
+func TestParseDRAConfigMap(t *testing.T) {
+	prev := CreateDefaultConfig()
+	conf, errs := parseConfig(map[string]string{
+		DRAConfigMapKey: `
+enabled: true
+featureGates:
+  DRAResourceClaimDeviceStatus: true
+deviceClassMappings:
+  - deviceClassName: gpu.nvidia.com
+    resourceName: dra.yunikorn.apache.org/gpu.nvidia.com
+  - deviceClassName: mig.nvidia.com
+    resourceName: dra.yunikorn.apache.org/mig.nvidia.com
+`,
+	}, prev)
+
+	assert.Assert(t, conf != nil, "conf was nil")
+	assert.Assert(t, errs == nil, errs)
+	assert.Equal(t, conf.DRA.Enabled, true)
+	assert.Equal(t, conf.DRA.FeatureGates["DRAResourceClaimDeviceStatus"], true)
+	assert.Equal(t, conf.DRA.DeviceClassMappings[0].DeviceClassName, "gpu.nvidia.com")
+	assert.Equal(t, conf.DRA.DeviceClassMappings[0].ResourceName, "dra.yunikorn.apache.org/gpu.nvidia.com")
+	assert.Equal(t, conf.DRA.DeviceClassMappings[1].DeviceClassName, "mig.nvidia.com")
+	assert.Equal(t, conf.DRA.DeviceClassMappings[1].ResourceName, "dra.yunikorn.apache.org/mig.nvidia.com")
+}
+
+func TestParseDRAConfigMapValidation(t *testing.T) {
+	prev := CreateDefaultConfig()
+	conf, errs := parseConfig(map[string]string{
+		DRAConfigMapKey: `
+enabled: true
+deviceClassMappings:
+  - deviceClassName: gpu.nvidia.com
+    resourceName: dra.yunikorn.apache.org/gpu.nvidia.com
+  - deviceClassName: gpu.nvidia.com
+    resourceName: dra.yunikorn.apache.org/gpu-other
+`,
+	}, prev)
+
+	assert.Assert(t, conf == nil, "conf exists")
+	assert.Equal(t, 1, len(errs), "wrong error count")
+	assert.ErrorContains(t, errs[0], "duplicate DRA deviceClassName mapping")
+}
+
+func TestDRAConfigMapNonReloadable(t *testing.T) {
+	err := UpdateConfigMaps([]*v1.ConfigMap{nil, nil}, true)
+	assert.NilError(t, err, "failed to reset configmap")
+	oldConf := GetSchedulerConf()
+
+	err = UpdateConfigMaps([]*v1.ConfigMap{nil, {Data: map[string]string{
+		DRAConfigMapKey: `
+enabled: true
+deviceClassMappings:
+  - deviceClassName: gpu.nvidia.com
+    resourceName: dra.yunikorn.apache.org/gpu.nvidia.com
+`,
+	}}}, false)
+	assert.NilError(t, err, "failed to update configmap")
+	newConf := GetSchedulerConf()
+
+	assert.Equal(t, oldConf.DRA.Enabled, newConf.DRA.Enabled, "non-reloadable DRA config was updated")
+	assert.Equal(t, len(newConf.DRA.DeviceClassMappings), 0)
 }
 
 func TestUpdateConfigMapNonReloadable(t *testing.T) {
